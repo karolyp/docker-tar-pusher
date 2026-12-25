@@ -41,3 +41,5 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         with:
           publish: pnpm publish
+          commit: "chore(release): version packages"
+          title: "chore(release): version packages"

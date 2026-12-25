@@ -3,7 +3,7 @@
   "compilerOptions": {
     "outDir": "build",
     "rootDir": "src",
-    "types": ["vitest/globals"]
+    "types": ["node"]
   },
   "exclude": ["src/**/*.test.ts"],
   "include": ["src/**/*"]
