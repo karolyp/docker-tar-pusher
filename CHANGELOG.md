@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0
+
+### Major Changes
+
+- 8cad4dd: Update Axios, tar, and Valibot to resolve security advisories. Node.js 22 or newer is required by tar 8.
+
 ## 2.1.2
 
 ### Patch Changes
