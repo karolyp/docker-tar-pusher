@@ -6,7 +6,9 @@ on:
       - master
 
 jobs:
-  check-pr:
+  validate:
+    outputs:
+      skip: ${{ steps.changes.outputs.skip }}
     runs-on: self-hosted
     steps:
       - name: Checkout
@@ -44,21 +46,48 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
+  test:
+    # Preserve the required branch protection check, including validation failures.
+    name: check-pr
+    needs: validate
+    if: always() && (needs.validate.result != 'success' || needs.validate.outputs.skip != 'true')
+    runs-on: self-hosted
+    services:
+      registry:
+        image: ${{ needs.validate.result == 'success' && 'registry:2' || '' }}
+        ports:
+          - 15000:5000
+
+    steps:
+      - name: Require successful validation
+        if: needs.validate.result != 'success'
+        run: exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        name: Install pnpm
+        with:
+          run_install: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
       - name: Check code with Biome
-        if: steps.changes.outputs.skip != 'true'
         run: pnpm biome ci src/
 
       - name: Build
-        if: steps.changes.outputs.skip != 'true'
         run: pnpm build
 
       - name: Run tests
-        if: steps.changes.outputs.skip != 'true'
-        run: |
-          registry=$(docker run -d --rm -p 127.0.0.1:15000:5000 registry:2)
-          trap 'docker stop "$registry"' EXIT
-          pnpm test --coverage
+        run: pnpm test --coverage
 
       - name: Report Coverage
-        if: steps.changes.outputs.skip != 'true'
         uses: davelosert/vitest-coverage-report-action@v2
