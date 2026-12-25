@@ -39,7 +39,6 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # Only skip known metadata paths. Check both sides of renames.
           if git diff --quiet --no-renames "$BASE...$HEAD_SHA" -- . \
             ':(exclude,top,glob)*.md' ':(exclude)docs/' \
             ':(exclude,glob).changeset/*.md' ':(exclude).github/workflows/release.yml'; then
@@ -47,7 +46,6 @@ jobs:
           fi
 
   test:
-    # Preserve the required branch protection check, including validation failures.
     name: check-pr
     needs: validate
     if: always() && (needs.validate.result != 'success' || needs.validate.outputs.skip != 'true')
