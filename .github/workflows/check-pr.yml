@@ -8,15 +8,6 @@ on:
 jobs:
   check-pr:
     runs-on: self-hosted
-    services:
-      registry:
-        image: registry:2
-        ports:
-          - 15000:5000
-        options: >-
-          --restart=always
-          --name registry
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -37,23 +28,37 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Validate current commit (last commit) with commitlint
-        if: github.event_name == 'push'
-        run: pnpm commitlint --last --verbose
-
       - name: Validate PR commits with commitlint
-        if: ${{ github.event_name == 'pull_request' }}
-        run: pnpm commitlint --from ${{ github.event.pull_request.head.sha }}~${{ github.event.pull_request.commits }} --to ${{ github.event.pull_request.head.sha }} --verbose
+        run: pnpm commitlint --from ${{ github.event.pull_request.base.sha }} --to ${{ github.event.pull_request.head.sha }} --verbose
+
+      - name: Determine whether to run project checks
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Only skip known metadata paths. Check both sides of renames.
+          if git diff --quiet --no-renames "$BASE...$HEAD_SHA" -- . \
+            ':(exclude,top,glob)*.md' ':(exclude)docs/' \
+            ':(exclude,glob).changeset/*.md' ':(exclude).github/workflows/release.yml'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Check code with Biome
+        if: steps.changes.outputs.skip != 'true'
         run: pnpm biome ci src/
 
       - name: Build
+        if: steps.changes.outputs.skip != 'true'
         run: pnpm build
 
       - name: Run tests
-        run: pnpm test --coverage
+        if: steps.changes.outputs.skip != 'true'
+        run: |
+          registry=$(docker run -d --rm -p 127.0.0.1:15000:5000 registry:2)
+          trap 'docker stop "$registry"' EXIT
+          pnpm test --coverage
 
       - name: Report Coverage
-        if: ${{ github.event_name == 'pull_request' }}
+        if: steps.changes.outputs.skip != 'true'
         uses: davelosert/vitest-coverage-report-action@v2
