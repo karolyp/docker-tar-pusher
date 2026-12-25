@@ -9,7 +9,11 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   build-and-release:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,15 +35,22 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Set npm token
-        run: pnpm config set //registry.npmjs.org/:_authToken ${{ secrets.NPM_TOKEN }}
+      - name: Check whether this version is already published
+        id: registry
+        run: |
+          package=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          versions=$(npm view "$package" versions --json)
+          published=$(jq -e -r --arg version "$version" 'if index($version) then "yes" else "no" end' <<< "$versions")
+          if [ "$published" = no ]; then
+            echo "publish=npm publish" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create Release Pull Request or Publish to npm
         uses: changesets/action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         with:
-          publish: pnpm publish
+          publish: ${{ steps.registry.outputs.publish }}
           commit: "chore(release): version packages"
           title: "chore(release): version packages"
