@@ -171,6 +171,7 @@ export class RegistryService extends Context.Service<
               },
             });
         return Effect.gen(function* () {
+          const magic = new Uint8Array(2);
           const sha256 = createHash("sha256");
           const stat = yield* fs
             .stat(filePath)
@@ -199,6 +200,12 @@ export class RegistryService extends Context.Service<
                   }
                   const chunk = result.success;
                   const bytesRead = state.bytesRead + chunk.length;
+                  if (state.bytesRead < magic.length) {
+                    magic.set(
+                      chunk.subarray(0, magic.length - state.bytesRead),
+                      state.bytesRead,
+                    );
+                  }
                   sha256.update(chunk);
 
                   if (bytesRead < fileSize) {
@@ -250,7 +257,11 @@ export class RegistryService extends Context.Service<
               ),
             );
           report?.(bytesRead, fileSize);
-          return { digest, size: bytesRead };
+          return {
+            digest,
+            size: bytesRead,
+            gzip: magic[0] === 0x1f && magic[1] === 0x8b,
+          };
         });
       };
 
