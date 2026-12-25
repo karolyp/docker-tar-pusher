@@ -7,6 +7,7 @@ export {
   type DockerTarPusherOptions,
   makeDockerTarPusherLayer,
   type PushOptions,
+  push,
   pushToRegistry,
 } from "./dtp/DockerTarPusher.js";
 export { ManifestError } from "./errors/ManifestError.js";

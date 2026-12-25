@@ -43,6 +43,31 @@ const failure = async (effect: Effect.Effect<unknown, unknown>) =>
   JSON.stringify(await Effect.runPromiseExit(effect));
 
 describe("options validation", () => {
+  test.each([
+    "not a URL",
+    "ftp://example.com",
+    "https://",
+    "https://user:pass@example.com",
+  ])("rejects %s as a typed failure", async (registryUrl) => {
+    const exit = await failure(
+      Effect.void.pipe(
+        Effect.provide(makeDockerTarPusherLayer({ registryUrl })),
+      ),
+    );
+    expect(exit).toContain("Fail");
+    expect(exit).not.toContain("Die");
+  });
+
+  test.each([0, -1, 1.5])("rejects concurrency %s", async (concurrency) => {
+    const exit = await failure(
+      pushToRegistry({ tarball: "x.tar", concurrency }).pipe(
+        Effect.provide(makeDockerTarPusherLayer({ registryUrl })),
+      ),
+    );
+    expect(exit).toContain("SchemaError");
+    expect(exit).not.toContain("Die");
+  });
+
   test.each([0, -1, 1.5])("rejects chunkSize %s", async (chunkSize) => {
     const exit = await failure(
       Effect.void.pipe(

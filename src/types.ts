@@ -38,7 +38,20 @@ const ProgressCallbackSchema = Schema.declare(
 );
 
 export const DockerTarPusherOptionsSchema = Schema.Struct({
-  registryUrl: Schema.String,
+  registryUrl: Schema.String.check(
+    Schema.makeFilter((value) => {
+      const url = URL.parse(value);
+      return (
+        (url &&
+          (url.protocol === "http:" || url.protocol === "https:") &&
+          !url.search &&
+          !url.hash &&
+          !url.username &&
+          !url.password) ||
+        "Expected an HTTP(S) registry URL without credentials, query or fragment"
+      );
+    }),
+  ),
   chunkSize: Schema.Int.check(Schema.isGreaterThan(0)).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(10 * 1024 * 1024)),
   ),
@@ -50,6 +63,9 @@ export const DockerTarPusherOptionsSchema = Schema.Struct({
 
 export const PushOptionsSchema = Schema.Struct({
   tarball: Schema.String,
+  concurrency: Schema.Int.check(Schema.isGreaterThan(0)).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(4)),
+  ),
   image: Schema.optional(ImageSchema),
   onProgress: Schema.optional(ProgressCallbackSchema),
 });

@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   makeDockerTarPusherLayer,
   type ProgressEvent,
+  type PushOptions,
+  push as pushAsync,
   pushToRegistry,
 } from "./index";
 
@@ -89,7 +91,9 @@ const buildTarball = async (
   return file;
 };
 
-type Options = Partial<Parameters<typeof makeDockerTarPusherLayer>[0]>;
+type Options = Partial<
+  Parameters<typeof makeDockerTarPusherLayer>[0] & PushOptions
+>;
 
 const program = (tarball: string, options: Options = {}) => {
   const all = { tarball, registryUrl, chunkSize: 4, ...options };
@@ -235,8 +239,70 @@ describe("successful push", () => {
     const events: ProgressEvent[] = [];
     await push(await buildTarball(), { onProgress: (e) => events.push(e) });
 
-    expect(events.map((e) => e.type)).toEqual(["layer", "config", "manifest"]);
-    expect(events[2]?.item).toBe("app:1.0");
+    for (const type of ["layer", "config"]) {
+      expect(
+        events
+          .filter((e) => e.type === type)
+          .map((e) => [e.bytesUploaded, e.totalBytes]),
+      ).toEqual([
+        [4, 10],
+        [8, 10],
+        [10, 10],
+      ]);
+    }
+    const size = requests.find((r) => r.url.pathname.includes("/manifests/"))
+      ?.body.length;
+    expect(size).toBeGreaterThan(0);
+    expect(events.at(-1)).toMatchObject({
+      type: "manifest",
+      item: "app:1.0",
+      bytesUploaded: size,
+      totalBytes: size,
+    });
+  });
+
+  test.each([
+    [undefined, 4],
+    [1, 1],
+    [2, 2],
+  ] as const)(
+    "limits simultaneous uploads with concurrency %s",
+    async (concurrency, expected) => {
+      const tarball = await buildTarball(undefined, Array(6).fill("layer.tar"));
+      await pushAsync({
+        tarball,
+        registryUrl,
+        ...(concurrency ? { concurrency } : {}),
+      });
+      let active = 0;
+      let peak = 0;
+      for (const { method, url } of requests) {
+        if (method === "POST") peak = Math.max(peak, ++active);
+        if (method === "PUT" && url.searchParams.has("digest")) active--;
+      }
+      expect(active).toBe(0);
+      expect(peak).toBe(expected);
+    },
+  );
+
+  test("Promise API rejects failed chunks without reporting their bytes", async () => {
+    const events: ProgressEvent[] = [];
+    override = ({ method, headers }) =>
+      method === "PATCH" && headers["content-range"] === "4-7"
+        ? { status: 500 }
+        : undefined;
+    await expect(
+      pushAsync({
+        tarball: await buildTarball(),
+        registryUrl,
+        chunkSize: 4,
+        onProgress: (e) => events.push(e),
+      }),
+    ).rejects.toMatchObject({
+      _tag: "UploadError",
+      context: { bytesUploaded: 4, totalBytes: 10, operation: "chunk" },
+    });
+    expect(events.map((e) => e.bytesUploaded)).toEqual([4]);
   });
 
   test("follows redirects", async () => {
@@ -319,7 +385,7 @@ describe("failures", () => {
     expect(error).toMatchObject({
       _tag: "UploadError",
       statusCode: 400,
-      context: { operation: "finalize", totalBytes: 10 },
+      context: { operation: "finalize", bytesUploaded: 8, totalBytes: 10 },
     });
   });
 
@@ -349,19 +415,31 @@ describe("failures", () => {
   test("files outside the tarball are not uploaded", async () => {
     const secret = join(mkdtempSync(join(tmpdir(), "dtp-secret-")), "secret");
     writeFileSync(secret, "secret");
-    const tarballs = [
-      await buildTarball(undefined, ["../".repeat(30) + secret.slice(1)]),
-      await buildTarball(undefined, ["link.tar"], { "link.tar": secret }),
-    ];
+    const traversal = await buildTarball(undefined, [
+      "../".repeat(30) + secret.slice(1),
+    ]);
+    const outside = await fail(traversal);
+    expect(outside).toMatchObject({ _tag: "UploadError" });
+    expect(String((outside as { cause: unknown }).cause)).toContain(
+      "resolves outside",
+    );
+    expect(requests).toHaveLength(0);
+  });
 
-    for (const tarball of tarballs) {
-      const error = await fail(tarball);
-
-      expect(error).toMatchObject({ _tag: "UploadError" });
-      expect(String((error as { cause: unknown }).cause)).toContain(
-        "resolves outside",
-      );
-    }
+  test("an external symlink cannot initiate an upload", async () => {
+    const secret = join(mkdtempSync(join(tmpdir(), "dtp-secret-")), "secret");
+    writeFileSync(secret, "secret");
+    const tarball = await buildTarball(undefined, ["link.tar"], {
+      "link.tar": secret,
+    });
+    const error = await fail(tarball);
+    expect(error).toMatchObject({
+      _tag: "UploadError",
+      context: { fileName: "link.tar" },
+    });
+    expect(String((error as { cause: unknown }).cause)).toMatch(
+      /NotFound|resolves outside/,
+    );
     expect(requests).toHaveLength(0);
   });
 

@@ -13,20 +13,33 @@ Supports HTTP Basic auth.
 
 The library is built on [Effect](https://effect.website) and is ESM only.
 
-Create the layer from a configuration object, then run `pushToRegistry` with that layer provided.
+For a single upload, call `push` with the registry and tarball options together. It returns a `Promise<void>`.
+
+```typescript
+import { push } from 'docker-tar-pusher';
+
+await push({
+  registryUrl: 'http://localhost:5000',
+  tarball: './image.tar.gz',
+  concurrency: 4
+});
+```
+
+To compose uploads in Effect, create a layer with the registry options and provide it to `pushToRegistry`.
 
 Layer options (`makeDockerTarPusherLayer`):
 
-- registryUrl: address of the registry
+- registryUrl: HTTP or HTTPS address of the registry without credentials, query, or fragment
 - chunkSize (optional): size of chunks in bytes, a positive integer, defaults to 10 MiB (10 \* 1024 \* 1024)
 - sslVerify (optional): should reject invalid TLS certificates, defaults to true
 - auth (optional): HTTP Basic auth containing the username and password, defaults to empty
 
 Push options (`pushToRegistry`):
 
-- tarball: absolute path to tar file
+- tarball: path to the tar file
+- concurrency (optional): maximum simultaneous layer uploads per push, a positive integer that defaults to 4
 - image (optional): image name and version, defaults to the repo tags found in the tarball (a leading registry host such as `localhost:5000/` is stripped). Required if the tarball has no repo tags
-- onProgress (optional): callback invoked with a `ProgressEvent` for each layer, the config and the manifest
+- onProgress (optional): callback invoked after each acknowledged layer or config chunk and each successful manifest upload. `bytesUploaded` is cumulative for that item and `totalBytes` is its size. Events from concurrent layers may interleave.
 
 Blobs are uploaded once per image name and the manifest is pushed for each tag.
 
@@ -36,7 +49,7 @@ Errors are tagged and can be handled with `Effect.catchTag`: `ManifestError`, `R
 
 ## Examples
 
-### Quickstart
+### Effect quickstart
 
 ```typescript
 import { Effect } from 'effect';
@@ -77,8 +90,8 @@ const options = {
     name: 'my-image',
     version: '1.2.3'
   },
-  onProgress: ({ type, current, total, item }) => {
-    console.log(`[${type}] ${current}/${total} ${item}`);
+  onProgress: ({ type, current, total, item, bytesUploaded, totalBytes }) => {
+    console.log(`[${type}] ${current}/${total} ${item} ${bytesUploaded}/${totalBytes} bytes`);
   }
 } satisfies DockerTarPusherOptions & PushOptions;
 

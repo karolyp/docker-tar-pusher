@@ -1,9 +1,9 @@
-import { Effect, FileSystem, Layer, Path, Schema } from "effect";
+import { Effect, FileSystem, Path, Schema } from "effect";
 import { extract } from "tar";
 import { ManifestError } from "../errors/ManifestError.js";
 import {
   ContentTypes,
-  DockerTarPusherOptionsSchema,
+  type DockerTarPusherOptionsSchema,
   ManifestSchema,
   PushOptionsSchema,
   type RegistryManifest,
@@ -20,7 +20,7 @@ export type DockerTarPusherOptions = Schema.Codec.Encoded<
 export type PushOptions = Schema.Codec.Encoded<typeof PushOptionsSchema>;
 
 const decodeManifest = Schema.decodeUnknownEffect(ManifestSchema);
-const decodeOptions = Schema.decodeUnknownEffect(DockerTarPusherOptionsSchema);
+
 const decodePushOptions = Schema.decodeUnknownEffect(PushOptionsSchema);
 
 const stripRegistryHost = (name: string) => {
@@ -101,37 +101,30 @@ export const pushToRegistry = (options: PushOptions) =>
     }
 
     for (const [image, tags] of tagsByImage) {
-      const layerResults = yield* Effect.all(
-        layers.map((layer, index) =>
-          Effect.gen(function* () {
-            yield* Effect.sync(() =>
-              config.onProgress?.({
-                type: "layer",
-                current: index + 1,
-                total: layers.length,
-                bytesUploaded: 0,
-                totalBytes: 0,
-                item: layer,
-              }),
-            );
-            return yield* registry.upload(tempDir, image, layer);
-          }),
-        ),
-        { concurrency: "unbounded" },
-      );
+      const report =
+        (type: "layer" | "config", item: string, index = 0) =>
+        (bytesUploaded: number, totalBytes: number) =>
+          config.onProgress?.({
+            type,
+            item,
+            current: index + 1,
+            total: type === "layer" ? layers.length : 1,
+            bytesUploaded,
+            totalBytes,
+          });
 
-      yield* Effect.sync(() =>
-        config.onProgress?.({
-          type: "config",
-          current: 1,
-          total: 1,
-          bytesUploaded: 0,
-          totalBytes: 0,
-          item: dockerConfig,
-        }),
+      const layerResults = yield* Effect.forEach(
+        layers,
+        (layer, index) =>
+          registry.upload(tempDir, image, layer, report("layer", layer, index)),
+        { concurrency: config.concurrency },
       );
-
-      const configResult = yield* registry.upload(tempDir, image, dockerConfig);
+      const configResult = yield* registry.upload(
+        tempDir,
+        image,
+        dockerConfig,
+        report("config", dockerConfig),
+      );
 
       const manifest: RegistryManifest = {
         config: {
@@ -147,22 +140,28 @@ export const pushToRegistry = (options: PushOptions) =>
       };
 
       for (const tag of tags) {
+        const size = yield* registry.pushManifest(manifest, image, tag);
         yield* Effect.sync(() =>
           config.onProgress?.({
             type: "manifest",
             current: 1,
             total: 1,
-            bytesUploaded: 0,
-            totalBytes: 0,
+            bytesUploaded: size,
+            totalBytes: size,
             item: `${image}:${tag}`,
           }),
         );
-        yield* registry.pushManifest(manifest, image, tag);
       }
     }
   }).pipe(Effect.scoped);
 
-export const makeDockerTarPusherLayer = (options: DockerTarPusherOptions) =>
-  Layer.unwrap(
-    decodeOptions(options).pipe(Effect.map(makeRegistryServiceLayer)),
+export const makeDockerTarPusherLayer = makeRegistryServiceLayer;
+
+export const push = (
+  options: DockerTarPusherOptions & PushOptions,
+): Promise<void> =>
+  Effect.runPromise(
+    pushToRegistry(options).pipe(
+      Effect.provide(makeDockerTarPusherLayer(options)),
+    ),
   );

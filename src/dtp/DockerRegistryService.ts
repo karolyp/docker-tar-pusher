@@ -4,7 +4,16 @@ import {
   NodeHttpClient,
   NodePath,
 } from "@effect/platform-node";
-import { Context, Effect, FileSystem, Layer, Path, Stream } from "effect";
+import {
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Path,
+  Result,
+  Schema,
+  Stream,
+} from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -17,7 +26,11 @@ import type {
   Headers,
   RegistryManifest,
 } from "../types.js";
-import { ContentTypes, RequestHeaders } from "../types.js";
+import {
+  ContentTypes,
+  DockerTarPusherOptionsSchema,
+  RequestHeaders,
+} from "../types.js";
 
 export type DockerRegistryServiceConfig = {
   chunkSize: number;
@@ -45,11 +58,16 @@ const extractStatusCode = (e: unknown): number | undefined =>
 const locationOf = (
   response: HttpClientResponse.HttpClientResponse,
 ): Effect.Effect<string, Error> => {
-  const location = response.headers["location"];
+  const { location } = response.headers;
   return location
-    ? Effect.succeed(new URL(location, response.request.url).toString())
+    ? Effect.try({
+        try: () => new URL(location, response.request.url).toString(),
+        catch: () => new Error("Invalid registry upload location"),
+      })
     : Effect.fail(new Error("Registry response is missing a Location header"));
 };
+
+type Report = (bytesUploaded: number, totalBytes: number) => void;
 
 type ChunkState = {
   bytesRead: number;
@@ -64,12 +82,13 @@ export class RegistryService extends Context.Service<
       cwd: string,
       image: string,
       file: string,
+      report?: Report,
     ) => Effect.Effect<ChunkMetaData, RegistryError | UploadError>;
     readonly pushManifest: (
       manifest: RegistryManifest,
       image: string,
       tag: string,
-    ) => Effect.Effect<void, RegistryError>;
+    ) => Effect.Effect<number, RegistryError>;
   }
 >()("DockerRegistryService") {
   static readonly layer = Layer.effect(
@@ -130,27 +149,55 @@ export class RegistryService extends Context.Service<
         filePath: string,
         uploadUrl: string,
         file: string,
+        report?: Report,
       ): Effect.Effect<ChunkMetaData, UploadError> => {
-        let bytesUploaded = 0;
-        let totalBytes: number | undefined;
-        let operation: "chunk" | "finalize" = "chunk";
+        const failure =
+          (
+            operation: "chunk" | "finalize",
+            bytesUploaded: number,
+            totalBytes?: number,
+          ) =>
+          (cause: unknown) =>
+            new UploadError({
+              message: `Failed to upload file: ${file}`,
+              cause,
+              statusCode: extractStatusCode(cause),
+              context: {
+                fileName: file,
+                uploadUrl,
+                bytesUploaded,
+                totalBytes,
+                operation,
+              },
+            });
         return Effect.gen(function* () {
           const sha256 = createHash("sha256");
-          const fileSize = Number((yield* fs.stat(filePath)).size);
-          totalBytes = fileSize;
+          const stat = yield* fs
+            .stat(filePath)
+            .pipe(Effect.mapError(failure("chunk", 0)));
+          const fileSize = Number(stat.size);
           const fileStream = fs.stream(filePath, {
             chunkSize: config.chunkSize,
           });
 
           const finalState = yield* fileStream.pipe(
+            Stream.result,
             Stream.runFoldEffect(
               (): ChunkState => ({
                 bytesRead: 0,
                 followUploadUrl: uploadUrl,
                 lastChunk: new Uint8Array(0),
               }),
-              (state, chunk) =>
+              (state, result) =>
                 Effect.gen(function* () {
+                  if (Result.isFailure(result)) {
+                    return yield* failure(
+                      "chunk",
+                      state.bytesRead,
+                      fileSize,
+                    )(result.failure);
+                  }
+                  const chunk = result.success;
                   const bytesRead = state.bytesRead + chunk.length;
                   sha256.update(chunk);
 
@@ -163,13 +210,16 @@ export class RegistryService extends Context.Service<
                       ),
                       HttpClientRequest.bodyUint8Array(chunk),
                     );
-                    const response = yield* client.execute(request);
-                    bytesUploaded = bytesRead;
-                    return {
-                      bytesRead,
-                      followUploadUrl: yield* locationOf(response),
-                      lastChunk: chunk,
-                    };
+                    const followUploadUrl = yield* client
+                      .execute(request)
+                      .pipe(
+                        Effect.flatMap(locationOf),
+                        Effect.mapError(
+                          failure("chunk", state.bytesRead, fileSize),
+                        ),
+                      );
+                    report?.(bytesRead, fileSize);
+                    return { ...state, bytesRead, followUploadUrl };
                   }
 
                   return { ...state, bytesRead, lastChunk: chunk };
@@ -192,54 +242,42 @@ export class RegistryService extends Context.Service<
             ),
             HttpClientRequest.bodyUint8Array(lastChunk),
           );
-          operation = "finalize";
-          yield* client.execute(finalRequest);
-
-          return { digest, size: finalState.bytesRead };
-        }).pipe(
-          Effect.mapError(
-            (e) =>
-              new UploadError({
-                message: `Failed to upload file: ${file}`,
-                cause: e,
-                statusCode: extractStatusCode(e),
-                context: {
-                  fileName: file,
-                  uploadUrl,
-                  bytesUploaded,
-                  totalBytes,
-                  operation,
-                },
-              }),
-          ),
-        );
+          yield* client
+            .execute(finalRequest)
+            .pipe(
+              Effect.mapError(
+                failure("finalize", bytesRead - lastChunk.length, fileSize),
+              ),
+            );
+          report?.(bytesRead, fileSize);
+          return { digest, size: bytesRead };
+        });
       };
 
       const upload = (
         cwd: string,
         image: string,
         file: string,
+        report?: Report,
       ): Effect.Effect<ChunkMetaData, RegistryError | UploadError> =>
         Effect.gen(function* () {
           const filePath = yield* resolveInside(cwd, file);
           const uploadUrl = yield* initiateUpload(image);
-          return yield* pushFileInChunks(filePath, uploadUrl, file);
+          return yield* pushFileInChunks(filePath, uploadUrl, file, report);
         });
 
       const pushManifest = (
         manifest: RegistryManifest,
         image: string,
         tag: string,
-      ): Effect.Effect<void, RegistryError> => {
+      ): Effect.Effect<number, RegistryError> => {
         const url = `${config.registryUrl}/v2/${image}/manifests/${tag}`;
+        const body = JSON.stringify(manifest);
         const request = HttpClientRequest.put(url).pipe(
-          HttpClientRequest.bodyText(
-            JSON.stringify(manifest),
-            ContentTypes.APPLICATION_MANIFEST,
-          ),
+          HttpClientRequest.bodyText(body, ContentTypes.APPLICATION_MANIFEST),
         );
         return client.execute(request).pipe(
-          Effect.asVoid,
+          Effect.as(Buffer.byteLength(body)),
           Effect.mapError(
             (e) =>
               new RegistryError({
@@ -257,7 +295,7 @@ export class RegistryService extends Context.Service<
   );
 }
 
-export const makeRegistryServiceLayer = (
+const registryLayer = (
   config: DockerRegistryServiceConfig,
 ): Layer.Layer<RegistryService | FileSystem.FileSystem | Path.Path> => {
   const configLayer = Layer.succeed(RegistryConfig, config);
@@ -302,3 +340,12 @@ export const makeRegistryServiceLayer = (
     Layer.provideMerge(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
   );
 };
+
+export const makeRegistryServiceLayer = (
+  options: Schema.Codec.Encoded<typeof DockerTarPusherOptionsSchema>,
+) =>
+  Layer.unwrap(
+    Schema.decodeUnknownEffect(DockerTarPusherOptionsSchema)(options).pipe(
+      Effect.map(registryLayer),
+    ),
+  );
