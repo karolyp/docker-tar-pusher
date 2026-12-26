@@ -1,0 +1,10 @@
+{
+  "mode": "pre",
+  "tag": "beta",
+  "initialVersions": {
+    "docker-tar-pusher": "3.0.0"
+  },
+  "changesets": [
+    "effect-v4-esm"
+  ]
+}
