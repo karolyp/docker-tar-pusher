@@ -12,10 +12,18 @@ export const ManifestSchema = Schema.Struct({
   }),
 );
 
-const AuthSchema = Schema.Struct({
-  username: Schema.String,
-  password: Schema.String,
-});
+const AuthSchema = Schema.Union([
+  Schema.Struct({
+    username: Schema.String,
+    password: Schema.String,
+    token: Schema.optionalKey(Schema.Never),
+  }),
+  Schema.Struct({
+    token: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~+/-]+=*$/)),
+    username: Schema.optionalKey(Schema.Never),
+    password: Schema.optionalKey(Schema.Never),
+  }),
+]);
 
 const ImageSchema = Schema.Struct({
   name: Schema.String,

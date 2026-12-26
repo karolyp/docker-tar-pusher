@@ -317,15 +317,17 @@ const registryLayer = (
       const { auth } = config;
       const client = auth
         ? baseClient.pipe(
-            HttpClient.mapRequest((request) =>
-              new URL(request.url).origin === registryOrigin
-                ? HttpClientRequest.basicAuth(
+            HttpClient.mapRequest((request) => {
+              if (new URL(request.url).origin !== registryOrigin)
+                return request;
+              return auth.token !== undefined
+                ? HttpClientRequest.bearerToken(request, auth.token)
+                : HttpClientRequest.basicAuth(
                     request,
                     auth.username,
                     auth.password,
-                  )
-                : request,
-            ),
+                  );
+            }),
           )
         : baseClient;
       return client.pipe(

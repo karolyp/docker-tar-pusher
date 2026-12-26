@@ -207,25 +207,61 @@ describe("successful push", () => {
     }
   });
 
-  test("does not send auth to an upload location on another origin", async () => {
-    const otherOrigin = registryUrl.replace("localhost", "127.0.0.1");
-    override = ({ method }) =>
-      method === "POST"
-        ? { status: 202, location: `${otherOrigin}/upload/1` }
-        : undefined;
-
-    await push(await buildTarball(), {
-      auth: { username: "u", password: "p" },
+  test("sends a supplied bearer token on every registry request", async () => {
+    const token = "header.payload.signature";
+    await pushAsync({
+      registryUrl,
+      tarball: await buildTarball(),
+      auth: { token },
     });
-
-    const uploads = requests.filter((r) => r.url.pathname === "/upload/1");
-    const registry = requests.filter((r) => r.url.pathname.startsWith("/v2/"));
-    expect(uploads.length).toBeGreaterThan(0);
-    expect(uploads.every((r) => r.headers.authorization === undefined)).toBe(
-      true,
-    );
-    expect(registry.every((r) => r.headers.authorization)).toBe(true);
+    expect(requests.length).toBeGreaterThan(0);
+    for (const request of requests) {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+    }
   });
+
+  test("strips bearer credentials on cross-origin redirects", async () => {
+    const otherOrigin = registryUrl.replace("localhost", "127.0.0.1");
+    override = ({ method, url }) =>
+      method === "POST" && url.pathname === "/v2/app/blobs/uploads/"
+        ? { status: 307, location: `${otherOrigin}/redirected/` }
+        : undefined;
+    await push(await buildTarball(), { auth: { token: "scoped" } });
+    const redirected = requests.filter(
+      (r) => r.url.pathname === "/redirected/",
+    );
+    expect(redirected.length).toBeGreaterThan(0);
+    for (const request of redirected)
+      expect(request.headers.authorization).toBeUndefined();
+  });
+
+  test.each([
+    { auth: { username: "u", password: "p" } },
+    { auth: { token: "scoped" } },
+  ])(
+    "does not send auth to an upload location on another origin ($#)",
+    async ({ auth }) => {
+      const otherOrigin = registryUrl.replace("localhost", "127.0.0.1");
+      override = ({ method }) =>
+        method === "POST"
+          ? { status: 202, location: `${otherOrigin}/upload/1` }
+          : undefined;
+
+      await push(await buildTarball(), {
+        auth,
+      });
+
+      const uploads = requests.filter((r) => r.url.pathname === "/upload/1");
+      const registry = requests.filter((r) =>
+        r.url.pathname.startsWith("/v2/"),
+      );
+      expect(uploads.length).toBeGreaterThan(0);
+      expect(uploads.every((r) => r.headers.authorization === undefined)).toBe(
+        true,
+      );
+      expect(registry.every((r) => r.headers.authorization)).toBe(true);
+    },
+  );
 
   test("does not send auth by default", async () => {
     await push(await buildTarball());
