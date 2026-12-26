@@ -7,7 +7,7 @@ into the Docker Engine, re-tagging and pushing.
 
 The library uses [chunked upload](https://docs.docker.com/registry/spec/api/#pushing-an-image) to push the layers.
 
-Supports HTTP Basic auth.
+Supports HTTP Basic authentication and caller-supplied bearer tokens.
 
 ## How to use
 
@@ -25,6 +25,22 @@ await push({
 });
 ```
 
+To push with a scoped [registry bearer token](https://docs.docker.com/reference/api/registry/auth/), pass the raw token without the `Bearer ` prefix. Use HTTPS and a token scoped to the target repository. The caller obtains the token and replaces it when it expires.
+
+```typescript
+const token = process.env.REGISTRY_TOKEN;
+if (!token) throw new Error('Missing REGISTRY_TOKEN');
+
+await push({
+  registryUrl: 'https://registry.example.com',
+  tarball: './image.tar.gz',
+  image: { name: 'internal/nginx', version: '1.0' },
+  auth: { token }
+});
+```
+
+Credentials are sent only to the configured registry origin. Cross-origin upload locations and redirects receive no registry credentials.
+
 To compose uploads in Effect, create a layer with the registry options and provide it to `pushToRegistry`.
 
 Layer options (`makeDockerTarPusherLayer`):
@@ -32,7 +48,7 @@ Layer options (`makeDockerTarPusherLayer`):
 - registryUrl: HTTP or HTTPS address of the registry without credentials, query, or fragment
 - chunkSize (optional): size of chunks in bytes, a positive integer, defaults to 10 MiB (10 \* 1024 \* 1024)
 - sslVerify (optional): should reject invalid TLS certificates, defaults to true
-- auth (optional): HTTP Basic auth containing the username and password, defaults to empty
+- auth (optional): use either `{ username, password }` for Basic authentication or `{ token }` for bearer authentication. Omit for anonymous access.
 
 Push options (`pushToRegistry`):
 
