@@ -28,6 +28,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: Publish beta versions under the beta dist-tag
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [[ "$version" == *-beta.* ]]; then
+            echo "npm_config_tag=beta" >> "$GITHUB_ENV"
+          fi
+
       - name: Build
         run: pnpm build
 
