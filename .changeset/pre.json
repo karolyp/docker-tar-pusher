@@ -5,6 +5,8 @@
     "docker-tar-pusher": "3.0.0"
   },
   "changesets": [
-    "effect-v4-esm"
+    "docker-save-archives",
+    "effect-v4-esm",
+    "registry-bearer-auth"
   ]
 }

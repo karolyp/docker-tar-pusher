@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.0.0-beta.1
+
+### Minor Changes
+
+- 1ef88a5: Support caller-supplied registry bearer tokens with `auth: { token }` in the Promise and Effect APIs.
+
+### Patch Changes
+
+- 075359a: Publish all images in Docker save archives, accept null repo tags with an image override, and label gzip-compressed layers correctly.
+
 ## 4.0.0-beta.0
 
 ### Major Changes
