@@ -1,6 +1,6 @@
 {
   "name": "docker-tar-pusher",
-  "version": "4.0.0-beta.0",
+  "version": "4.0.0-beta.1",
   "description": "A small tool that allows pushing tar files directly to a Docker registry.",
   "repository": {
     "type": "git",
