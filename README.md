@@ -57,7 +57,7 @@ Push options (`pushToRegistry`):
 - image (optional): image name and version, defaults to the repo tags found in the tarball (a leading registry host such as `localhost:5000/` is stripped). Required if the tarball has no repo tags
 - onProgress (optional): callback invoked after each acknowledged layer or config chunk and each successful manifest upload. `bytesUploaded` is cumulative for that item and `totalBytes` is its size. Events from concurrent layers may interleave.
 
-Blobs are uploaded once per image name and the manifest is pushed for each tag.
+The pusher processes every image in a Docker save archive. Each entry must have tags unless you provide an image override for a single-image archive. If two entries resolve to the same repository and tag, the push fails before any uploads begin. Within each entry, blobs are uploaded once per image name and the manifest is pushed for each tag.
 
 The temporary files created while extracting the tarball are removed when the effect finishes, even on failure or interruption. To remove them on Ctrl-C or `SIGTERM`, run the program with `NodeRuntime.runMain` from `@effect/platform-node`, which interrupts the effect on those signals. `Effect.runPromise` does not, so the process exits without removing them.
 

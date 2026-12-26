@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { Effect } from "effect";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -65,13 +66,15 @@ afterEach(async () => {
 });
 
 const buildTarball = async (
-  repoTags = ["localhost:5000/app:1.0"],
+  repoTags: string[] | null = ["localhost:5000/app:1.0"],
   layers = ["layer.tar"],
   symlinks: Record<string, string> = {},
+  secondTags?: string[],
 ) => {
   const dir = mkdtempSync(join(tmpdir(), "dtp-registry-test-"));
   writeFileSync(join(dir, "config.json"), "0123456789");
   writeFileSync(join(dir, "layer.tar"), "abcdefghij");
+  writeFileSync(join(dir, "compressed"), gzipSync("layer"));
   for (const [name, target] of Object.entries(symlinks)) {
     symlinkSync(target, join(dir, name));
   }
@@ -79,6 +82,15 @@ const buildTarball = async (
     join(dir, "manifest.json"),
     JSON.stringify([
       { Config: "config.json", RepoTags: repoTags, Layers: layers },
+      ...(secondTags
+        ? [
+            {
+              Config: "config.json",
+              RepoTags: secondTags,
+              Layers: ["compressed"],
+            },
+          ]
+        : []),
     ]),
   );
   const file = join(dir, "image.tar");
@@ -86,6 +98,7 @@ const buildTarball = async (
     "manifest.json",
     "config.json",
     "layer.tar",
+    "compressed",
     ...Object.keys(symlinks),
   ]);
   return file;
@@ -109,6 +122,51 @@ const fail = (tarball: string, options?: Options) =>
   Effect.runPromise(Effect.flip(program(tarball, options)));
 
 describe("successful push", () => {
+  test("publishes each entry with its own layer encoding across one-byte chunks", async () => {
+    await push(await buildTarball(["one:a"], undefined, {}, ["two:b"]), {
+      chunkSize: 1,
+    });
+    const manifests = requests.filter((r) =>
+      r.url.pathname.includes("/manifests/"),
+    );
+    expect(
+      manifests.map((r) => [
+        r.url.pathname,
+        JSON.parse(r.body.toString()).layers[0].mediaType,
+      ]),
+    ).toEqual([
+      ["/v2/one/manifests/a", "application/vnd.docker.image.rootfs.diff.tar"],
+      [
+        "/v2/two/manifests/b",
+        "application/vnd.docker.image.rootfs.diff.tar.gzip",
+      ],
+    ]);
+  });
+
+  test("rejects ambiguous or missing destinations before uploading any entry", async () => {
+    for (const tags of [[], ["localhost:5000/one:a"]]) {
+      expect(
+        await fail(await buildTarball(["one:a"], undefined, {}, tags)),
+      ).toMatchObject({ _tag: "ManifestError" });
+    }
+    expect(
+      await fail(await buildTarball(["one:a"], undefined, {}, ["two:b"]), {
+        image: { name: "custom", version: "1" },
+      }),
+    ).toMatchObject({ _tag: "ManifestError" });
+    expect(requests).toHaveLength(0);
+  });
+
+  test("handles null RepoTags from docker save by ID", async () => {
+    const file = await buildTarball(null);
+    expect(await fail(file)).toMatchObject({
+      _tag: "ManifestError",
+      context: { operation: "validate" },
+    });
+    await push(file, { image: { name: "custom", version: "1" } });
+    expect(requests.at(-1)?.url.pathname).toBe("/v2/custom/manifests/1");
+  });
+
   test("uploads chunks, finalizes with an encoded digest and pushes the manifest", async () => {
     await push(await buildTarball());
 

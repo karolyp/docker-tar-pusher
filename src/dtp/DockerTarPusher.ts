@@ -19,7 +19,9 @@ export type DockerTarPusherOptions = Schema.Codec.Encoded<
 
 export type PushOptions = Schema.Codec.Encoded<typeof PushOptionsSchema>;
 
-const decodeManifest = Schema.decodeUnknownEffect(ManifestSchema);
+const decodeManifest = Schema.decodeUnknownEffect(
+  Schema.NonEmptyArray(ManifestSchema),
+);
 
 const decodePushOptions = Schema.decodeUnknownEffect(PushOptionsSchema);
 
@@ -46,9 +48,7 @@ const readManifest = (cwd: string) =>
     const manifestPath = path.join(cwd, "manifest.json");
     return yield* Effect.gen(function* () {
       const rawManifest = yield* fs.readFileString(manifestPath);
-      const parsedManifest = yield* Effect.try(
-        () => (JSON.parse(rawManifest) as unknown[])[0],
-      );
+      const parsedManifest = yield* Effect.try(() => JSON.parse(rawManifest));
       return yield* decodeManifest(parsedManifest);
     }).pipe(
       Effect.mapError(
@@ -80,27 +80,46 @@ export const pushToRegistry = (options: PushOptions) =>
         }),
     });
 
-    const {
-      repoTags,
-      config: dockerConfig,
-      layers,
-    } = yield* readManifest(tempDir);
-
-    const targets = config.image
-      ? [[config.image.name, config.image.version] as const]
-      : repoTags.map(splitRepoTag);
-    if (targets.length === 0) {
+    const entries = yield* readManifest(tempDir);
+    if (config.image && entries.length > 1) {
       return yield* new ManifestError({
-        message: `Tarball has no repo tags, pass an image name and version: ${config.tarball}`,
+        message: "An image override requires a single-image archive",
         context: { operation: "validate" },
       });
     }
-    const tagsByImage = new Map<string, Set<string>>();
-    for (const [image, tag] of targets) {
-      tagsByImage.set(image, (tagsByImage.get(image) ?? new Set()).add(tag));
+    const destinations = new Set<string>();
+    const uploads = [];
+    for (const { repoTags, config: dockerConfig, layers } of entries) {
+      const targets = config.image
+        ? [[config.image.name, config.image.version] as const]
+        : (repoTags ?? []).map(splitRepoTag);
+      if (targets.length === 0) {
+        return yield* new ManifestError({
+          message: `Tarball has no repo tags, pass an image name and version: ${config.tarball}`,
+          context: { operation: "validate" },
+        });
+      }
+      const tagsByImage = new Map<string, Set<string>>();
+      for (const [image, tag] of targets) {
+        tagsByImage.set(image, (tagsByImage.get(image) ?? new Set()).add(tag));
+      }
+
+      for (const [image, tags] of tagsByImage) {
+        for (const tag of tags) {
+          const destination = `${image}:${tag}`;
+          if (destinations.has(destination)) {
+            return yield* new ManifestError({
+              message: `Multiple images target ${destination}`,
+              context: { operation: "validate" },
+            });
+          }
+          destinations.add(destination);
+        }
+        uploads.push({ image, tags, dockerConfig, layers });
+      }
     }
 
-    for (const [image, tags] of tagsByImage) {
+    for (const { image, tags, dockerConfig, layers } of uploads) {
       const report =
         (type: "layer" | "config", item: string, index = 0) =>
         (bytesUploaded: number, totalBytes: number) =>
@@ -128,12 +147,16 @@ export const pushToRegistry = (options: PushOptions) =>
 
       const manifest: RegistryManifest = {
         config: {
-          ...configResult,
+          size: configResult.size,
+          digest: configResult.digest,
           mediaType: ContentTypes.APPLICATION_CONFIG,
         },
         layers: layerResults.map((layer) => ({
-          ...layer,
-          mediaType: ContentTypes.APPLICATION_LAYER,
+          size: layer.size,
+          digest: layer.digest,
+          mediaType: layer.gzip
+            ? ContentTypes.APPLICATION_LAYER_GZIP
+            : ContentTypes.APPLICATION_LAYER,
         })),
         schemaVersion: 2,
         mediaType: ContentTypes.APPLICATION_MANIFEST,

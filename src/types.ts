@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 
 export const ManifestSchema = Schema.Struct({
   config: Schema.String,
-  repoTags: Schema.Array(Schema.String),
+  repoTags: Schema.NullOr(Schema.Array(Schema.String)),
   layers: Schema.Array(Schema.String),
 }).pipe(
   Schema.encodeKeys({
@@ -102,6 +102,7 @@ export type Headers = {
 };
 
 export type ChunkMetaData = {
+  gzip?: boolean;
   digest: string;
   size: number;
 };
@@ -115,6 +116,7 @@ export enum RequestHeaders {
 export enum ContentTypes {
   APPLICATION_OCTET_STREAM = "application/octet-stream",
   APPLICATION_MANIFEST = "application/vnd.docker.distribution.manifest.v2+json",
+  APPLICATION_LAYER_GZIP = "application/vnd.docker.image.rootfs.diff.tar.gzip",
   APPLICATION_LAYER = "application/vnd.docker.image.rootfs.diff.tar",
   APPLICATION_CONFIG = "application/vnd.docker.container.image.v1+json",
 }
