@@ -1,15 +1,9 @@
 {
+  "extends": "@total-typescript/tsconfig/tsc/no-dom/library",
   "compilerOptions": {
-    "declaration": true,
-    "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true,
-    "module": "commonjs",
     "outDir": "build",
     "rootDir": "src",
-    "skipLibCheck": true,
-    "strict": true,
-    "target": "es5",
-    "types": ["node", "vitest/globals"]
+    "types": ["node"]
   },
   "exclude": ["src/**/*.test.ts"],
   "include": ["src/**/*"]

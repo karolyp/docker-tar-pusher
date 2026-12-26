@@ -11,67 +11,76 @@ Supports HTTP Basic auth.
 
 ## How to use
 
-First, you have to create a configuration object with the following properties:
+The library is built on [Effect](https://effect.website) and is ESM only.
 
-- registryUrl: address of the registry
-- tarball: absolute path to tar file
-- chunkSize (optional): size of chunks, defaults to 10 MiB (10 \* 1024 \* 1024)
-- logger (optional): specify custom applicationLogger, defaults to console.log
+For a single upload, call `push` with the registry and tarball options together. It returns a `Promise<void>`.
+
+```typescript
+import { push } from 'docker-tar-pusher';
+
+await push({
+  registryUrl: 'http://localhost:5000',
+  tarball: './image.tar.gz',
+  concurrency: 4
+});
+```
+
+To compose uploads in Effect, create a layer with the registry options and provide it to `pushToRegistry`.
+
+Layer options (`makeDockerTarPusherLayer`):
+
+- registryUrl: HTTP or HTTPS address of the registry without credentials, query, or fragment
+- chunkSize (optional): size of chunks in bytes, a positive integer, defaults to 10 MiB (10 \* 1024 \* 1024)
 - sslVerify (optional): should reject invalid TLS certificates, defaults to true
 - auth (optional): HTTP Basic auth containing the username and password, defaults to empty
-- image (optional): image name and version, defaults to empty
 
-Then, you can create a new instance of the `DockerTarPusher` class with the configuration object.
-After that, you can call the `pushToRegistry` method to start the upload process.
+Push options (`pushToRegistry`):
 
-### Clean-up
+- tarball: path to the tar file
+- concurrency (optional): maximum simultaneous layer uploads per push, a positive integer that defaults to 4
+- image (optional): image name and version, defaults to the repo tags found in the tarball (a leading registry host such as `localhost:5000/` is stripped). Required if the tarball has no repo tags
+- onProgress (optional): callback invoked after each acknowledged layer or config chunk and each successful manifest upload. `bytesUploaded` is cumulative for that item and `totalBytes` is its size. Events from concurrent layers may interleave.
 
-After a successful upload, the library will take care about cleaning up the temporary files that have been created
-during the process.
-However, you might want to call this clean-up function on in one of your shutdown hooks in order to remove
-any leftovers in case the application exists unexpectedly.
+Blobs are uploaded once per image name and the manifest is pushed for each tag.
+
+The temporary files created while extracting the tarball are removed when the effect finishes, even on failure or interruption. To remove them on Ctrl-C or `SIGTERM`, run the program with `NodeRuntime.runMain` from `@effect/platform-node`, which interrupts the effect on those signals. `Effect.runPromise` does not, so the process exits without removing them.
+
+Errors are tagged and can be handled with `Effect.catchTag`: `ManifestError`, `RegistryError` and `UploadError`. Invalid options fail with `SchemaError`, and file system failures outside the tarball (such as an unwritable temp directory) fail with `PlatformError`.
 
 ## Examples
 
-### Quickstart
+### Effect quickstart
 
 ```typescript
-import { DockerTarPusher, DockerTarPusherOptions } from 'docker-tar-pusher';
+import { Effect } from 'effect';
+import { makeDockerTarPusherLayer, pushToRegistry } from 'docker-tar-pusher';
 
-const options: DockerTarPusherOptions = {
+const options = {
   registryUrl: 'http://localhost:5000',
   tarball: 'path/to/file.tar'
 };
-const dockerTarPusher = new DockerTarPusher(options);
 
-await dockerTarPusher.pushToRegistry();
+await Effect.runPromise(
+  pushToRegistry(options).pipe(Effect.provide(makeDockerTarPusherLayer(options)))
+);
 ```
 
-### Complete example with custom logger
+### Complete example
 
 ```typescript
-import { DockerTarPusher, DockerTarPusherOptions, Logger } from 'docker-tar-pusher';
+import { NodeRuntime } from '@effect/platform-node';
+import { Effect } from 'effect';
+import {
+  type DockerTarPusherOptions,
+  makeDockerTarPusherLayer,
+  type PushOptions,
+  pushToRegistry
+} from 'docker-tar-pusher';
 
-const myLogger: Logger = {
-  error: (msg: string): void => {
-    console.log(`[ERROR] ${msg}`);
-  },
-  warn: (msg: string): void => {
-    console.log(`[WARN] ${msg}`);
-  },
-  info: (msg: string): void => {
-    console.log(`[INFO] ${msg}`);
-  },
-  debug: (msg: string): void => {
-    console.log(`[DEBUG] ${msg}`);
-  }
-};
-
-const options: DockerTarPusherOptions = {
+const options = {
   registryUrl: 'http://localhost:5000',
   tarball: 'path/to/file.tar',
   chunkSize: 8 * 1024 * 1024,
-  applicationLogger: myLogger,
   sslVerify: false,
   auth: {
     username: 'testuser',
@@ -80,18 +89,18 @@ const options: DockerTarPusherOptions = {
   image: {
     name: 'my-image',
     version: '1.2.3'
+  },
+  onProgress: ({ type, current, total, item, bytesUploaded, totalBytes }) => {
+    console.log(`[${type}] ${current}/${total} ${item} ${bytesUploaded}/${totalBytes} bytes`);
   }
-};
-const dockerTarPusher = new DockerTarPusher(options);
+} satisfies DockerTarPusherOptions & PushOptions;
 
-// Attaching clean-up logic to shutdown hook
-process.on('SIGINT', () => {
-  dockerTarPusher.cleanUp();
-});
+const program = pushToRegistry(options).pipe(
+  Effect.catchTag('RegistryError', (e) => Effect.logError(`${e.message} (${e.statusCode})`)),
+  Effect.provide(makeDockerTarPusherLayer(options))
+);
 
-(async () => {
-  await dockerTarPusher.pushToRegistry();
-})();
+NodeRuntime.runMain(program);
 ```
 
 ## License
