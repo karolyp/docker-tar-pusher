@@ -43,6 +43,21 @@ const failure = async (effect: Effect.Effect<unknown, unknown>) =>
   JSON.stringify(await Effect.runPromiseExit(effect));
 
 describe("options validation", () => {
+  test("rejects mixed basic and bearer credentials", async () => {
+    const exit = await failure(
+      Effect.void.pipe(
+        Effect.provide(
+          makeDockerTarPusherLayer({
+            registryUrl,
+            // @ts-expect-error Verify runtime validation for JavaScript callers.
+            auth: { username: "u", password: "p", token: "scoped" },
+          }),
+        ),
+      ),
+    );
+    expect(exit).toContain("SchemaError");
+  });
+
   test.each([
     "not a URL",
     "ftp://example.com",
@@ -57,6 +72,20 @@ describe("options validation", () => {
     expect(exit).toContain("Fail");
     expect(exit).not.toContain("Die");
   });
+
+  test.each(["", "Bearer token", "abc\r\nInjected: value"])(
+    "rejects invalid bearer token %j",
+    async (token) => {
+      const exit = await failure(
+        Effect.void.pipe(
+          Effect.provide(
+            makeDockerTarPusherLayer({ registryUrl, auth: { token } }),
+          ),
+        ),
+      );
+      expect(exit).toContain("SchemaError");
+    },
+  );
 
   test.each([0, -1, 1.5])("rejects concurrency %s", async (concurrency) => {
     const exit = await failure(
